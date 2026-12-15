@@ -49,13 +49,13 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle b){
         super.onCreate(b);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
-        root=new LinearLayout(this);root.setOrientation(1);root.setPadding(dp(20),dp(24),dp(20),dp(24));scroll.addView(root);setContentView(scroll);
+        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(24),dp(20),dp(24));scroll.addView(root);setContentView(scroll);
         TextView title=label("N O I R   /   TV SETUP",25,ACCENT);title.setTypeface(null,Typeface.BOLD);add(title);
         add(label("Мастер установки · 1.0.0",15,TEXT));
         status=label("01 / Подготовка телевизора",20,ACCENT);add(status);
         add(label("На TCL: Настройки → Система → Об устройстве → нажмите на номер сборки 7 раз. В параметрах разработчика включите отладку. Телефон и телевизор должны быть в одной доверенной Wi-Fi сети. Разрешите подключение на экране ТВ.",14,TEXT));
         ip=input("IPv4 телевизора, например 192.168.1.40",getPreferences(0).getString("ip",""));
-        port=input("Порт ADB","5555");port.setInputType(2);
+        port=input("Порт ADB","5555");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         connect=button("01   Подключиться к телевизору",()->connect());
         add(label("02 / Пакет NOIR TV",20,ACCENT));
         add(label("GitHub: "+REPO+" · последний опубликованный релиз с NOIR-TV-*.apk и SHA-256. Можно выбрать APK вручную.",14,TEXT));
