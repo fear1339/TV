@@ -24,17 +24,9 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private TextView status, log;
     private EditText ip, port;
-    private Button connect, download, local, install, settings, disconnect, auto, restore;
-    private CheckBox homeOption, speedOption;
-    private String oldHome, backupKey;
-    private static final String HOME_PATTERN="[a-zA-Z0-9_.$]+/[a-zA-Z0-9_.$]+";
-    private static final String SCALE_PATTERN="null|[0-9]+(\\.[0-9]+)?";
-    private final String[] scaleKeys={"window_animation_scale","transition_animation_scale","animator_duration_scale"};
-    private String[] oldScales;
+    private Button connect, download, local, disconnect, diagnose;
     private ProgressBar progress;
     private Adb adb;
-    private File apk;
-    private String pkg;
     private boolean connected=false,busy=false;
     private int dp(int x){return (int)(x*getResources().getDisplayMetrics().density+.5f);}
     private GradientDrawable shape(int color){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(14));return d;}
@@ -53,27 +45,20 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(24),dp(20),dp(24));scroll.addView(root);setContentView(scroll);
         TextView title=label("N O I R   /   TV SETUP",25,ACCENT);title.setTypeface(null,Typeface.BOLD);add(title);
-        add(label("Мастер установки · 1.0.0",15,TEXT));
+        add(label("Мастер настройки · 1.0.1 SAFE",15,TEXT));
+        add(label("ЗАЩИТНЫЙ РЕЖИМ: только чтение. Установка и изменения настроек заблокированы до проверки оригинального APK и прошивки телевизора.",16,ACCENT));
         status=label("01 / Подготовка телевизора",20,ACCENT);add(status);
         add(label("На TCL: Настройки → Система → Об устройстве → нажмите на номер сборки 7 раз. В параметрах разработчика включите отладку. Телефон и телевизор должны быть в одной доверенной Wi-Fi сети. Разрешите подключение на экране ТВ.",14,TEXT));
         ip=input("IPv4 телевизора, например 192.168.1.40",getPreferences(0).getString("ip",""));
         port=input("Порт ADB","5555");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         connect=button("01   Подключиться к телевизору",()->connect());
-        add(label("02 / Пакет NOIR TV",20,ACCENT));
-        add(label("GitHub: "+REPO+" · последний опубликованный релиз с NOIR-TV-*.apk и SHA-256. Можно выбрать APK вручную.",14,TEXT));
-        download=button("02   Найти и скачать с GitHub",()->task("Поиск релиза…",()->download()));
+        diagnose=button("02   Проверить состояние телевизора",()->task("Диагностика (только чтение)…",()->diagnose()));
+        add(label("03 / Проверка пакета NOIR TV",20,ACCENT));
+        add(label("GitHub: "+REPO+" · проверка SHA-256 и данных APK без установки. Можно выбрать локальный APK.",14,TEXT));
+        download=button("03   Проверить APK с GitHub",()->task("Поиск релиза…",()->download()));
         local=button("Выбрать APK с телефона",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,42);});
-        homeOption=new CheckBox(this);homeOption.setText("Сделать NOIR TV главным экраном (если поддерживается)");homeOption.setTextColor(TEXT);homeOption.setChecked(true);add(homeOption);
-        speedOption=new CheckBox(this);speedOption.setText("Ускорить анимации до 0,5× (необязательно)");speedOption.setTextColor(TEXT);add(speedOption);
-        auto=button("02–04   Скачать и настроить автоматически",()->confirmAuto());
-        install=button("03   Установить выбранный APK",()->confirmInstall());
-        add(label("04 / Завершение",20,ACCENT));
-        settings=button("Открыть настройки главного экрана ТВ",()->task("Открытие настроек…",()->{
-            String result=adb.shell("am start -a android.settings.HOME_SETTINGS");note(result);
-            if(result.contains("Error"))note("На этой прошивке откройте Настройки → Приложения → Приложения по умолчанию на телевизоре.");
-            else note("Выберите NOIR TV на телевизоре, если он доступен. Штатный лаунчер не отключается.");
-        }));
-        restore=button("Восстановить предыдущие настройки",()->task("Восстановление…",()->restoreSettings()));
+        add(label("04 / Установка заблокирована",20,ACCENT));
+        add(label("Штатная оболочка, прошивка, системные приложения, загрузчик и анимации не меняются. Для снятия блокировки требуется проверенный APK оболочки и испытание на совместимом ТВ. Не открывайте порт ADB в интернет.",14,TEXT));
         disconnect=button("Отключиться от ТВ",()->task("Отключение…",()->{closeAdb();note("Соединение закрыто. При необходимости отключите отладку на телевизоре.");}));
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);add(progress);
         log=label("Журнал: готов к работе.",13,TEXT);log.setTextIsSelectable(true);log.setPadding(dp(12),dp(12),dp(12),dp(12));log.setBackground(shape(CARD));add(log);
@@ -81,7 +66,7 @@ public final class MainActivity extends Activity {
     }
     private void refresh(){
         connect.setEnabled(!busy&&!connected);download.setEnabled(!busy);local.setEnabled(!busy);
-        install.setEnabled(!busy&&connected&&apk!=null);auto.setEnabled(!busy&&connected);restore.setEnabled(!busy&&connected&&(oldHome!=null||oldScales!=null));homeOption.setEnabled(!busy);speedOption.setEnabled(!busy);settings.setEnabled(!busy&&connected);disconnect.setEnabled(!busy&&connected);ip.setEnabled(!busy&&!connected);port.setEnabled(!busy&&!connected);
+        diagnose.setEnabled(!busy&&connected);disconnect.setEnabled(!busy&&connected);ip.setEnabled(!busy&&!connected);port.setEnabled(!busy&&!connected);
     }
     private void note(String s){runOnUiThread(()->{if(log.length()>18000)log.setText("");log.append("\n"+s);});}
     private void step(String s){runOnUiThread(()->status.setText(s));}
@@ -109,37 +94,20 @@ public final class MainActivity extends Activity {
             try{
                 candidate.connect(target,n,getFilesDir());
                 String model=candidate.shell("getprop ro.product.model");String os=candidate.shell("getprop ro.build.version.release");
-                String serial=candidate.shell("getprop ro.serialno");
-                if(serial.isEmpty()||serial.equalsIgnoreCase("unknown"))serial=candidate.shell("settings get secure android_id");
-                backupKey=null;
-                if(serial.matches("[A-Za-z0-9._:-]{4,128}")&&!serial.equals("null")&&!serial.equalsIgnoreCase("unknown")){
-                    byte[] digest=MessageDigest.getInstance("SHA-256").digest(Adb.utf(model+"|"+serial));
-                    backupKey=android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP|android.util.Base64.URL_SAFE);
-                }
-                loadBackup();
+                String tv=candidate.shell("pm has-feature android.software.leanback");
+                if(!"true".equals(tv))throw new IOException("Не подтверждён Android TV / Google TV");
                 adb=candidate;connected=true;getPreferences(0).edit().putString("ip",target).apply();
-                if(backupKey==null)note("Уникальный идентификатор ТВ недоступен. Изменение HOME и анимаций будет пропущено для сохранения возможности отката.");
-                else if(oldHome!=null||oldScales!=null)note("Найдена резервная копия исходных настроек этого ТВ.");
                 note("Телевизор: "+model+" · Android "+os);
+                note("ADB подключён. Никакие настройки телевизора не изменены.");
             }catch(Exception e){candidate.close();throw new IOException("Нет соединения: "+e.getMessage()+". Проверьте IP, ADB, разрешение на экране ТВ и отсутствие изоляции Wi-Fi. Если TCP ADB выключен, может потребоваться однократное включение через ПК.",e);}
         });
     }
-    private void loadBackup(){
-        oldHome=null;oldScales=null;
-        if(backupKey==null)return;
-        android.content.SharedPreferences prefs=getSharedPreferences("tv_backups",MODE_PRIVATE);
-        String h=prefs.getString(backupKey+".home","");
-        if(h.matches(HOME_PATTERN))oldHome=h;
-        String scales=prefs.getString(backupKey+".scales","");
-        String[] parts=scales.split(",",-1);
-        if(parts.length==3&&parts[0].matches(SCALE_PATTERN)&&parts[1].matches(SCALE_PATTERN)&&parts[2].matches(SCALE_PATTERN))oldScales=parts;
-    }
-    private void saveBackup()throws IOException{
-        if(backupKey==null)throw new IOException("Идентификатор телевизора недоступен: резервная копия невозможна");
-        android.content.SharedPreferences.Editor e=getSharedPreferences("tv_backups",MODE_PRIVATE).edit();
-        if(oldHome==null)e.remove(backupKey+".home");else e.putString(backupKey+".home",oldHome);
-        if(oldScales==null)e.remove(backupKey+".scales");else e.putString(backupKey+".scales",String.join(",",oldScales));
-        if(!e.commit())throw new IOException("Не удалось сохранить резервную копию");
+    private void diagnose()throws IOException{
+        if(adb==null)throw new IOException("Нет соединения");
+        String[] commands={"getprop ro.product.manufacturer","getprop ro.product.model","getprop ro.build.version.release","getprop ro.build.fingerprint","getprop ro.build.characteristics","pm has-feature android.software.leanback","cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME","df -k /data","settings get global window_animation_scale","settings get global transition_animation_scale","settings get global animator_duration_scale"};
+        String[] names={"Производитель","Модель","Android","Сборка прошивки","Тип устройства","Android TV","Текущий главный экран","Свободное место /data (КБ)","Анимация окон","Анимация переходов","Длительность анимаций"};
+        for(int i=0;i<commands.length;i++){note(names[i]+": "+adb.shell(commands[i]));percent((i+1)*100/commands.length);}
+        note("Диагностика завершена. Это не тест совместимости нового лаунчера. Изменений на ТВ нет.");
     }
     private void closeAdb(){if(adb!=null)try{adb.close();}catch(IOException ignored){}adb=null;connected=false;}
     private static HttpURLConnection request(String url)throws Exception{
@@ -184,10 +152,16 @@ public final class MainActivity extends Activity {
             if(expected>0&&count!=expected)throw new IOException("Размер APK не совпадает");
             StringBuilder sb=new StringBuilder();for(byte x:d.digest())sb.append(String.format(java.util.Locale.US,"%02x",x&255));
             if(hash!=null&&!hash.equalsIgnoreCase(sb.toString()))throw new IOException("SHA-256 не совпадает");
-            PackageInfo info=getPackageManager().getPackageArchiveInfo(tmp.getAbsolutePath(),0);
+            PackageInfo info=getPackageManager().getPackageArchiveInfo(tmp.getAbsolutePath(),PackageManager.GET_SIGNATURES);
             if(info==null||info.packageName.equals(getPackageName()))throw new IOException("Это не APK телевизионной оболочки");
-            if(apk!=null)apk.delete();apk=tmp;tmp=null;pkg=info.packageName;
-            note("Пакет: "+pkg+" / "+info.versionName+"\nSHA-256: "+sb+(hash==null?" (локальный файл, сверка с источником вручную)":" (совпадает с GitHub)"));
+            if(info.signatures==null||info.signatures.length==0)throw new IOException("Сертификат APK не найден");
+            note("Пакет: "+info.packageName+" / "+info.versionName+"\nSHA-256: "+sb+(hash==null?" (локальный файл, источник не подтверждён)":" (совпадает с GitHub)"));
+            for(android.content.pm.Signature signature:info.signatures){
+                byte[] cert=MessageDigest.getInstance("SHA-256").digest(signature.toByteArray());
+                StringBuilder hex=new StringBuilder();for(byte x:cert)hex.append(String.format(java.util.Locale.US,"%02x",x&255));
+                note("SHA-256 сертификата: "+hex);
+            }
+            note("APK только исследован. Совместимость и доверенная подпись требуют отдельного подтверждения. Установка запрещена.");
         }finally{if(tmp!=null)tmp.delete();}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -195,71 +169,6 @@ public final class MainActivity extends Activity {
         if(request==42&&result==RESULT_OK&&data!=null&&data.getData()!=null){
             Uri uri=data.getData();task("Проверка локального APK",()->{try(InputStream s=getContentResolver().openInputStream(uri)){if(s==null)throw new IOException("Файл недоступен");acceptApk(s,0,null);}});
         }
-    }
-    private void confirmAuto(){
-        final boolean home=homeOption.isChecked(),speed=speedOption.isChecked();
-        new AlertDialog.Builder(this).setTitle("Автоматическая настройка")
-            .setMessage("Скачать NOIR TV из "+REPO+", проверить SHA-256, установить на подключённый телевизор"+(home?", выбрать главным экраном":"")+(speed?", ускорить анимации":"")+"? Системные приложения не будут отключены.")
-            .setNegativeButton("Отмена",null).setPositiveButton("Начать",(d,w)->task("Поиск релиза",()->{download();installSelected(home,speed);})).show();
-    }
-    private void confirmInstall(){
-        if(apk==null||!connected)return;
-        final boolean home=homeOption.isChecked(),speed=speedOption.isChecked();
-        new AlertDialog.Builder(this).setTitle("Установка на телевизор").setMessage("Установить или обновить "+pkg+" на подключённом ТВ"+(home?", выбрать главным экраном":"")+(speed?", ускорить анимации":"")+"? Системные приложения не будут удалены.")
-          .setNegativeButton("Отмена",null).setPositiveButton("Установить",(d,w)->task("Передача APK на ТВ",()->installSelected(home,speed))).show();
-    }
-    private String resolveHome(String packageName)throws IOException{
-        String raw=adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"+(packageName==null?"":" -p "+packageName));
-        Matcher m=Pattern.compile("(?m)^([a-zA-Z0-9_.$]+/[a-zA-Z0-9_.$]+)\\s*$").matcher(raw);
-        String result=null;while(m.find())result=m.group(1);return result;
-    }
-    private boolean setHome(String component)throws IOException{
-        String r=adb.shell("cmd package set-home-activity "+component);note(r);
-        String current=resolveHome(null);return component.equals(current);
-    }
-    private void installSelected(boolean home,boolean speed)throws Exception{
-        if(apk==null||adb==null)throw new IOException("Нет APK или соединения");
-        if(!pkg.matches("[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+"))throw new IOException("Неожиданное имя пакета");
-        String path="/data/local/tmp/noir-setup-"+System.currentTimeMillis()+".apk";
-        try{
-            step("Передача APK на ТВ");percent(0);
-            adb.push(apk,path,n->percent((int)Math.min(90,n*90/apk.length())));
-            step("Установка приложения");
-            String result=adb.shell("pm install -r "+path);note(result);
-            if(!result.matches("(?s).*\\bSuccess\\b.*"))throw new IOException("Телевизор не подтвердил установку");
-            if(!adb.shell("pm path "+pkg).startsWith("package:"))throw new IOException("Пакет не найден после установки");
-            note("Установка подтверждена.");
-        }finally{if(adb!=null)try{adb.shell("rm -f "+path);}catch(Exception ignored){}}
-        if((home||speed)&&backupKey==null){
-            note("APK установлен. Системные параметры оставлены без изменений: отсутствует идентификатор для надёжного отката.");
-            return;
-        }
-        if(home){
-            step("Настройка главного экрана");
-            String previous=resolveHome(null),target=resolveHome(pkg);
-            if(previous==null||target==null||!target.startsWith(pkg+"/")){
-                note("Автоматический выбор HOME недоступен. Используйте кнопку настроек главного экрана.");
-            }else if(!target.equals(previous)){
-                if(oldHome==null){oldHome=previous;saveBackup();}
-                if(setHome(target)){note("NOIR TV выбран главным экраном.");}
-                else note("Прошивка не подтвердила выбор HOME. Используйте настройки ТВ.");
-            }else note("NOIR TV уже выбран главным экраном.");
-        }
-        if(speed){
-            step("Настройка анимаций");
-            if(oldScales==null){
-                String[] snapshot=new String[3];
-                for(int i=0;i<3;i++){snapshot[i]=adb.shell("settings get global "+scaleKeys[i]);if(!snapshot[i].matches("null|[0-9]+(\\.[0-9]+)?"))throw new IOException("Не удалось сохранить прежние настройки анимаций");}
-                oldScales=snapshot;saveBackup();
-            }
-            for(String key:scaleKeys){adb.shell("settings put global "+key+" 0.5");if(!adb.shell("settings get global "+key).matches("0\\.5(0*)"))throw new IOException("Прошивка не подтвердила изменение "+key);}
-            note("Анимации установлены на 0,5×.");
-        }
-    }
-    private void restoreSettings()throws Exception{
-        if(oldHome!=null){if(!setHome(oldHome))throw new IOException("Не удалось подтвердить восстановление HOME. Выберите прежний лаунчер в настройках ТВ.");oldHome=null;saveBackup();}
-        if(oldScales!=null){for(int i=0;i<3;i++){String value=oldScales[i];adb.shell("null".equals(value)?"settings delete global "+scaleKeys[i]:"settings put global "+scaleKeys[i]+" "+value);if(!value.equals(adb.shell("settings get global "+scaleKeys[i])))throw new IOException("Не удалось подтвердить восстановление "+scaleKeys[i]);}oldScales=null;saveBackup();}
-        note("Предыдущие настройки восстановлены. Установленный APK сохранён.");
     }
     @Override protected void onDestroy(){worker.execute(()->closeAdb());worker.shutdown();super.onDestroy();}
 }
