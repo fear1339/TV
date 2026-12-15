@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'app/**'
+      - 'tests/**'
       - 'build.gradle'
       - 'settings.gradle'
       - '.github/workflows/build-setup.yml'
@@ -27,13 +28,27 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Run read-only command policy regression tests
+        run: |
+          mkdir -p /tmp/noir-policy
+          javac -d /tmp/noir-policy app/src/main/java/com/noir/tvsetup/SafetyPolicy.java tests/SafetyPolicyTest.java
+          java -cp /tmp/noir-policy com.noir.tvsetup.SafetyPolicyTest
+          python3 - <<'PY'
+          from pathlib import Path
+          transport=Path('app/src/main/java/com/noir/tvsetup/Adb.java').read_text()
+          assert 'SafetyPolicy.requireReadOnly(service.substring(6))' in transport
+          assert 'SafetyPolicy.requireReadOnly(command)' in transport
+          assert 'void push(' not in transport and 'new Stream("sync:")' not in transport
+          print('PASS: transport enforces read-only policy and has no file transfer')
+          PY
       - run: gradle --no-daemon :app:assembleDebug :app:lintDebug
       - name: Prepare verified build
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/NOIR-Setup-1.0.0-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/NOIR-Setup-1.0.1-SAFE-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist/NOIR-Setup-1.0.1-SAFE-debug.apk
           cd dist
-          sha256sum NOIR-Setup-1.0.0-debug.apk > SHA256SUMS.txt
+          sha256sum NOIR-Setup-1.0.1-SAFE-debug.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: NOIR-TV-Setup-debug
@@ -42,4 +57,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "setup-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" dist/* --target "${GITHUB_SHA}" --prerelease --title "NOIR TV Setup 1.0.0 / test" --notes "Debug APK. Install only for testing; signing identity is not yet fixed. Requires owner-authorized TCP ADB and a separate TV APK."
+          gh release create "setup-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" dist/* --target "${GITHUB_SHA}" --prerelease --title "NOIR TV Setup 1.0.1 SAFE / test" --notes "Read-only safety build. Replaces 1.0.0 for testing. No TV APK install, HOME change, firmware operations, or file transfer. Debug signing may differ; uninstall prior phone installer if required. Physical TV test not performed."
