@@ -24,7 +24,12 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private TextView status, log;
     private EditText ip, port;
-    private Button connect, download, local, disconnect, diagnose;
+    private Button connect, download, local, disconnect, diagnose, scan, install, update, reportButton;
+    private TvDiscovery discovery;
+    private ApprovedApk approved;
+    private String fingerprint, model, diagnosticReport="";
+    private int tvSdk;
+    private boolean diagnosed=false;
     private ProgressBar progress;
     private Adb adb;
     private boolean connected=false,busy=false;
@@ -45,27 +50,37 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setBackgroundColor(BG);
         root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setPadding(dp(20),dp(24),dp(20),dp(24));scroll.addView(root);setContentView(scroll);
         TextView title=label("N O I R   /   TV SETUP",25,ACCENT);title.setTypeface(null,Typeface.BOLD);add(title);
-        add(label("Мастер настройки · 1.0.1 SAFE",15,TEXT));
-        add(label("ЗАЩИТНЫЙ РЕЖИМ: только чтение. Установка и изменения настроек заблокированы до проверки оригинального APK и прошивки телевизора.",16,ACCENT));
+        add(label("Мастер настройки · 1.1.0",15,TEXT));
+        add(label("БЕЗОПАСНАЯ УСТАНОВКА · штатная оболочка и прошивка остаются нетронутыми.",16,ACCENT));
         status=label("01 / Подготовка телевизора",20,ACCENT);add(status);
-        add(label("На TCL: Настройки → Система → Об устройстве → нажмите на номер сборки 7 раз. В параметрах разработчика включите отладку. Телефон и телевизор должны быть в одной доверенной Wi-Fi сети. Разрешите подключение на экране ТВ.",14,TEXT));
+        discovery=new TvDiscovery(this);
+        scan=button("Найти телевизор в Wi-Fi",()->scan());
+        add(label("Телефон и ТВ должны быть в одной домашней сети. Найдите телевизор или введите IP вручную.",14,TEXT));
+        button("Как включить отладку на телевизоре?",()->help());
         ip=input("IPv4 телевизора, например 192.168.1.40",getPreferences(0).getString("ip",""));
         port=input("Порт ADB","5555");port.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         connect=button("01   Подключиться к телевизору",()->connect());
         diagnose=button("02   Проверить состояние телевизора",()->task("Диагностика (только чтение)…",()->diagnose()));
         add(label("03 / Проверка пакета NOIR TV",20,ACCENT));
-        add(label("GitHub: "+REPO+" · проверка SHA-256 и данных APK без установки. Можно выбрать локальный APK.",14,TEXT));
+        add(label("GitHub: "+REPO+" · сверка APK, подписи и точной прошивки с проверенным профилем. Если профиля нет, установка остановится.",14,TEXT));
         download=button("03   Проверить APK с GitHub",()->task("Поиск релиза…",()->download()));
         local=button("Выбрать APK с телефона",()->{Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT);i.setType("*/*");i.addCategory(Intent.CATEGORY_OPENABLE);startActivityForResult(i,42);});
-        add(label("04 / Установка заблокирована",20,ACCENT));
-        add(label("Штатная оболочка, прошивка, системные приложения, загрузчик и анимации не меняются. Для снятия блокировки требуется проверенный APK оболочки и испытание на совместимом ТВ. Не открывайте порт ADB в интернет.",14,TEXT));
+        add(label("04 / Установка и проверка",20,ACCENT));
+        install=button("Установить проверенный NOIR TV",()->confirmInstall());
+        add(label("Установка только нового обычного приложения. Штатный HOME не изменяется. Если APK уже установлен, мастер не перезаписывает его.",14,TEXT));
+        button("Как проверить запуск и вернуться назад",()->recovery());
+        add(label("05 / Сервис",20,ACCENT));
+        reportButton=button("Поделиться отчётом диагностики",()->shareReport());
+        update=button("Проверить обновление установщика",()->task("Проверка обновлений…",()->checkUpdate()));
         disconnect=button("Отключиться от ТВ",()->task("Отключение…",()->{closeAdb();note("Соединение закрыто. При необходимости отключите отладку на телевизоре.");}));
         progress=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);progress.setMax(100);add(progress);
         log=label("Журнал: готов к работе.",13,TEXT);log.setTextIsSelectable(true);log.setPadding(dp(12),dp(12),dp(12),dp(12));log.setBackground(shape(CARD));add(log);
+        diagnosticReport=getSharedPreferences("diagnostics",MODE_PRIVATE).getString("last","");
         refresh();
     }
     private void refresh(){
-        connect.setEnabled(!busy&&!connected);download.setEnabled(!busy);local.setEnabled(!busy);
+        connect.setEnabled(!busy&&!connected);scan.setEnabled(!busy&&!connected);download.setEnabled(!busy&&diagnosed);local.setEnabled(!busy&&diagnosed);
+        install.setEnabled(!busy&&connected&&diagnosed&&approved!=null);reportButton.setEnabled(!busy&&!diagnosticReport.isEmpty());update.setEnabled(!busy);
         diagnose.setEnabled(!busy&&connected);disconnect.setEnabled(!busy&&connected);ip.setEnabled(!busy&&!connected);port.setEnabled(!busy&&!connected);
     }
     private void note(String s){runOnUiThread(()->{if(log.length()>18000)log.setText("");log.append("\n"+s);});}
@@ -93,23 +108,31 @@ public final class MainActivity extends Activity {
             Adb candidate=new Adb();
             try{
                 candidate.connect(target,n,getFilesDir());
-                String model=candidate.shell("getprop ro.product.model");String os=candidate.shell("getprop ro.build.version.release");
+                model=candidate.shell("getprop ro.product.model");String os=candidate.shell("getprop ro.build.version.release");
                 String tv=candidate.shell("pm has-feature android.software.leanback");
                 if(!"true".equals(tv))throw new IOException("Не подтверждён Android TV / Google TV");
+                fingerprint=candidate.shell("getprop ro.build.fingerprint");tvSdk=Integer.parseInt(candidate.shell("getprop ro.build.version.sdk"));
                 adb=candidate;connected=true;getPreferences(0).edit().putString("ip",target).apply();
                 note("Телевизор: "+model+" · Android "+os);
                 note("ADB подключён. Никакие настройки телевизора не изменены.");
-            }catch(Exception e){candidate.close();throw new IOException("Нет соединения: "+e.getMessage()+". Проверьте IP, ADB, разрешение на экране ТВ и отсутствие изоляции Wi-Fi. Если TCP ADB выключен, может потребоваться однократное включение через ПК.",e);}
+                diagnose();
+            }catch(Exception e){candidate.close();closeAdb();throw new IOException("Нет соединения: "+e.getMessage()+". Проверьте IP, ADB, разрешение на экране ТВ и отсутствие изоляции Wi-Fi. Если TCP ADB выключен, может потребоваться однократное включение через ПК.",e);}
         });
     }
     private void diagnose()throws IOException{
         if(adb==null)throw new IOException("Нет соединения");
         String[] commands={"getprop ro.product.manufacturer","getprop ro.product.model","getprop ro.build.version.release","getprop ro.build.fingerprint","getprop ro.build.characteristics","pm has-feature android.software.leanback","cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME","df -k /data","settings get global window_animation_scale","settings get global transition_animation_scale","settings get global animator_duration_scale"};
         String[] names={"Производитель","Модель","Android","Сборка прошивки","Тип устройства","Android TV","Текущий главный экран","Свободное место /data (КБ)","Анимация окон","Анимация переходов","Длительность анимаций"};
-        for(int i=0;i<commands.length;i++){note(names[i]+": "+adb.shell(commands[i]));percent((i+1)*100/commands.length);}
-        note("Диагностика завершена. Это не тест совместимости нового лаунчера. Изменений на ТВ нет.");
+        diagnosed=false;
+        StringBuilder report=new StringBuilder("NOIR TV Setup 1.1.0 / диагностика\n");
+        for(int i=0;i<commands.length;i++){String line=names[i]+": "+adb.shell(commands[i]);note(line);report.append(line).append('\n');percent((i+1)*100/commands.length);}
+        diagnosticReport=report.toString();
+        if(!getSharedPreferences("diagnostics",MODE_PRIVATE).edit().putString("last",diagnosticReport).commit())throw new IOException("Не удалось сохранить отчёт");
+        diagnosed=true;
+        note("Диагностика завершена. Штатный HOME и параметры записаны в отчёт, изменения не выполнялись.");
     }
-    private void closeAdb(){if(adb!=null)try{adb.close();}catch(IOException ignored){}adb=null;connected=false;}
+    private void clearApproved(){if(approved!=null)approved.file.delete();approved=null;}
+    private void closeAdb(){if(adb!=null)try{adb.close();}catch(IOException ignored){}adb=null;connected=false;diagnosed=false;clearApproved();}
     private static HttpURLConnection request(String url)throws Exception{
         if(!url.startsWith("https://"))throw new IOException("Только HTTPS");
         HttpURLConnection c=(HttpURLConnection)new URL(url).openConnection();c.setConnectTimeout(15000);c.setReadTimeout(30000);c.setRequestProperty("User-Agent","NOIR-TV-Setup/1.0");return c;
@@ -125,6 +148,7 @@ public final class MainActivity extends Activity {
         }finally{c.disconnect();}
     }
     private void download()throws Exception{
+        clearApproved();
         JSONArray releases=new JSONArray(readJson("https://api.github.com/repos/"+REPO+"/releases?per_page=30"));
         JSONObject chosen=null;String tag="";
         outer: for(int i=0;i<releases.length();i++){
@@ -145,10 +169,11 @@ public final class MainActivity extends Activity {
         }finally{c.disconnect();}
     }
     private void acceptApk(InputStream input,long expected,String hash)throws Exception{
+        clearApproved();
         File tmp=File.createTempFile("noir-",".apk",getCacheDir());
         try{
             MessageDigest d=MessageDigest.getInstance("SHA-256");long count=0;byte[] b=new byte[65536];int n;
-            try(OutputStream o=new FileOutputStream(tmp)){while((n=input.read(b))!=-1){count+=n;if(count>512L*1024*1024)throw new IOException("APK превышает 512 МБ");o.write(b,0,n);d.update(b,0,n);if(expected>0)percent((int)Math.min(99,count*100/expected));}}
+            try(OutputStream o=new FileOutputStream(tmp)){while((n=input.read(b))!=-1){count+=n;if(count>SafetyPolicy.MAX_APK)throw new IOException("APK превышает 128 МБ");o.write(b,0,n);d.update(b,0,n);if(expected>0)percent((int)Math.min(99,count*100/expected));}}
             if(expected>0&&count!=expected)throw new IOException("Размер APK не совпадает");
             StringBuilder sb=new StringBuilder();for(byte x:d.digest())sb.append(String.format(java.util.Locale.US,"%02x",x&255));
             if(hash!=null&&!hash.equalsIgnoreCase(sb.toString()))throw new IOException("SHA-256 не совпадает");
@@ -161,7 +186,9 @@ public final class MainActivity extends Activity {
                 StringBuilder hex=new StringBuilder();for(byte x:cert)hex.append(String.format(java.util.Locale.US,"%02x",x&255));
                 note("SHA-256 сертификата: "+hex);
             }
-            note("APK только исследован. Совместимость и доверенная подпись требуют отдельного подтверждения. Установка запрещена.");
+            approved=ApprovedApk.verify(this,tmp,fingerprint,tvSdk);
+            tmp=null;
+            note("APK и точная прошивка соответствуют встроенному проверенному профилю. Теперь доступна отдельная кнопка установки.");
         }finally{if(tmp!=null)tmp.delete();}
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
@@ -170,5 +197,83 @@ public final class MainActivity extends Activity {
             Uri uri=data.getData();task("Проверка локального APK",()->{try(InputStream s=getContentResolver().openInputStream(uri)){if(s==null)throw new IOException("Файл недоступен");acceptApk(s,0,null);}});
         }
     }
-    @Override protected void onDestroy(){worker.execute(()->closeAdb());worker.shutdown();super.onDestroy();}
+    private void scan(){
+        if(busy)return;busy=true;refresh();step("Поиск телевизоров в домашней сети…");
+        discovery.start((devices,message)->{
+            busy=false;refresh();note(message);step("Выберите телевизор");
+            if(devices.isEmpty())return;
+            String[] options=new String[devices.size()];for(int i=0;i<options.length;i++)options[i]=devices.get(i).toString();
+            new AlertDialog.Builder(this).setTitle("Телевизоры в сети").setItems(options,(dialog,which)->{
+                TvDiscovery.Device d=devices.get(which);ip.setText(d.ip);port.setText(String.valueOf(d.port));connect();
+            }).setNegativeButton("Вручную",null).show();
+        });
+    }
+    private void help(){
+        new AlertDialog.Builder(this).setTitle("Подготовка Android TV / Google TV").setMessage(
+            "1. На телевизоре откройте Настройки → Система → Об устройстве.\n\n"+
+            "2. Нажмите номер сборки 7 раз. Откройте параметры разработчика.\n\n"+
+            "3. Включите отладку по сети, если она доступна. Введите IP и порт ТВ.\n\n"+
+            "4. Подтвердите RSA-разрешение на экране телевизора.\n\n"+
+            "Если доступно только сопряжение по коду или USB, текущий установщик может не подключиться. Не открывайте порт на роутере и не прошивайте телевизор. Samsung Tizen и LG webOS не поддерживаются.")
+            .setPositiveButton("Понятно",null).show();
+    }
+    private void recovery(){
+        new AlertDialog.Builder(this).setTitle("Безопасный запуск и возврат").setMessage(
+            "После установки откройте NOIR TV через список приложений телевизора. Проверьте пульт, кнопку Назад и выход.\n\n"+
+            "Нажмите Home на пульте для возврата к штатному экрану. Мастер не меняет HOME.\n\n"+
+            "При необходимости удалите только NOIR TV в Настройки → Приложения. Не удаляйте системные приложения.\n\n"+
+            "Если связь прервалась во время установки, переподключитесь и проверьте список приложений перед повтором. После работы выключите отладку.")
+            .setPositiveButton("Понятно",null).show();
+    }
+    private void shareReport(){
+        Intent send=new Intent(Intent.ACTION_SEND);send.setType("text/plain");send.putExtra(Intent.EXTRA_TEXT,diagnosticReport);
+        startActivity(Intent.createChooser(send,"Отчёт NOIR TV"));
+    }
+    private void confirmInstall(){
+        if(!connected||!diagnosed||approved==null)return;
+        new AlertDialog.Builder(this).setTitle("Установка на "+model).setMessage(
+            "Установить только "+approved.packageName+"? Штатный лаунчер, настройки и прошивка не меняются. Существующее приложение не будет перезаписано.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Установить",(d,w)->task("Проверка свободного места…",()->installApproved())).show();
+    }
+    private void installApproved()throws Exception{
+        if(adb==null||approved==null||!diagnosed)throw new IOException("Нет проверенного APK или диагностики");
+        String before=adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME");
+        String disk=adb.shell("df -k /data");
+        String[] rows=disk.split("\\r?\n"), cols=rows[rows.length-1].trim().split("\\s+");
+        if(cols.length<6)throw new IOException("Не удалось определить свободное место");
+        long freeKb=Long.parseLong(cols[3]);
+        if(freeKb<262144+3*approved.file.length()/1024)throw new IOException("Недостаточно места для безопасной установки");
+        step("Передача и установка отдельного приложения");
+        try{
+            adb.installFresh(approved,n->percent((int)Math.min(99,n*100/approved.file.length())));
+            String after=adb.shell("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME");
+            if(!before.equals(after))throw new IOException("Главный экран изменился неожиданно. Не продолжайте настройку.");
+            note("Пакет установлен, штатный HOME не изменился. Откройте NOIR TV на телевизоре и проверьте пульт.");
+            clearApproved();runOnUiThread(()->recovery());
+        }catch(Exception e){note("Установка не подтверждена. Проверьте список приложений на ТВ. Повторять автоматически не будем.");closeAdb();throw e;}
+    }
+    private void checkUpdate()throws Exception{
+        JSONArray releases=new JSONArray(readJson("https://api.github.com/repos/"+REPO+"/releases?per_page=30"));
+        String link=null,version=null;long best=1001000;
+        for(int i=0;i<releases.length();i++){
+            JSONObject r=releases.getJSONObject(i);if(r.optBoolean("draft"))continue;
+            JSONArray assets=r.getJSONArray("assets");
+            for(int j=0;j<assets.length();j++){
+                JSONObject a=assets.getJSONObject(j);
+                Matcher m=Pattern.compile("NOIR-Setup-([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})-[A-Za-z0-9_-]+\\.apk").matcher(a.optString("name"));
+                if(!m.matches())continue;
+                long v=Long.parseLong(m.group(1))*1000000+Long.parseLong(m.group(2))*1000+Long.parseLong(m.group(3));
+                String url=r.optString("html_url");
+                if(v>best&&url.startsWith("https://github.com/"+REPO+"/releases/tag/")){
+                    best=v;version=m.group(1)+"."+m.group(2)+"."+m.group(3);link=url;
+                }
+            }
+        }
+        if(link==null){note("Новых версий установщика не найдено.");return;}
+        final String target=link, next=version;
+        runOnUiThread(()->new AlertDialog.Builder(this).setTitle("Доступна версия "+next).setMessage(
+            "Открыть официальный релиз GitHub? Установку подтвердит Android. Тестовые подписи могут отличаться; автоматическая замена не выполняется.")
+            .setNegativeButton("Позже",null).setPositiveButton("Открыть",(d,w)->startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(target)))).show());
+    }
+    @Override protected void onDestroy(){discovery.cancel();worker.execute(()->closeAdb());worker.shutdown();super.onDestroy();}
 }
