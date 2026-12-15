@@ -88,9 +88,10 @@ final class Adb implements Closeable {
     }
     private final class Stream implements Closeable {
         final int local,remote; boolean closed,closing;
-        Stream(String service)throws IOException{
-            if(!service.startsWith("shell:"))throw new SecurityException("Only read-only shell is supported");
-            SafetyPolicy.requireReadOnly(service.substring(6));
+        Stream(String service)throws IOException{this(service,null);}
+        Stream(String service,ApprovedApk approved)throws IOException{
+            if(service.startsWith("shell:"))SafetyPolicy.requireReadOnly(service.substring(6));
+            else if(approved==null||!service.equals(SafetyPolicy.installService(approved.file.length(),true)))throw new SecurityException("ADB service denied");
             local=next++;send(OPEN,local,0,utf(service+"\0"));Packet p=read();
             if(p.c!=OKAY||p.b!=local)throw new IOException("ADB service rejected: "+service);
             remote=p.a;
@@ -102,6 +103,16 @@ final class Adb implements Closeable {
             if(p.c==CLSE){closed=true;if(!closing)send(CLSE,local,remote,new byte[0]);}
             return p;
         }
+        final ByteArrayOutputStream response=new ByteArrayOutputStream();
+        void collect(Packet p)throws IOException{
+            if(p.c==WRTE){response.write(p.data);if(response.size()>65536)throw new IOException("Install output too large");}
+        }
+        void write(byte[] bytes,int count)throws IOException{
+            for(int i=0;i<count;i+=max){
+                send(WRTE,local,remote,Arrays.copyOfRange(bytes,i,Math.min(i+max,count)));
+                while(true){Packet p=incoming();if(p.c==OKAY)break;collect(p);if(p.c==CLSE)throw new IOException("Install stream closed early");}
+            }
+        }
         @Override public void close()throws IOException{
             if(!closed){closing=true;send(CLSE,local,remote,new byte[0]);while(!closed){Packet p=incoming();if(p.c!=WRTE&&p.c!=CLSE&&p.c!=OKAY)throw new IOException("Unexpected ADB close");}}
         }
@@ -112,6 +123,27 @@ final class Adb implements Closeable {
             while(!s.closed){Packet p=s.incoming();if(p.c==WRTE)b.write(p.data);if(b.size()>1024*1024)throw new IOException("Output too large");}
             return b.toString("UTF-8").trim();
         }
+    }
+    String installFresh(ApprovedApk approved,java.util.function.LongConsumer progress)throws Exception{
+        approved.verifyUnchanged();
+        if(!approved.fingerprint.equals(shell("getprop ro.build.fingerprint")))throw new SecurityException("Firmware changed");
+        if(!"0".equals(shell("am get-current-user")))throw new SecurityException("Only owner user 0 is supported");
+        if(!"true".equals(shell("pm has-feature android.software.leanback")))throw new SecurityException("Not Android TV");
+        String all=shell("pm list packages -u"),system=shell("pm list packages -s -u");
+        if(!all.startsWith("package:")||!system.startsWith("package:"))throw new IOException("Package list unavailable");
+        if(SafetyPolicy.exactPackage(all,approved.packageName)||SafetyPolicy.exactPackage(system,approved.packageName))throw new SecurityException("Existing packages will not be overwritten");
+        long size=approved.file.length();
+        String service=SafetyPolicy.installService(size,true);
+        try(Stream stream=new Stream(service,approved);InputStream file=new FileInputStream(approved.file)){
+            byte[] buf=new byte[32768];int n;long sent=0;
+            while((n=file.read(buf))!=-1){if(sent+n>size)throw new IOException("APK changed");stream.write(buf,n);sent+=n;progress.accept(sent);}
+            if(sent!=size)throw new IOException("APK size changed");
+            while(!stream.closed)stream.collect(stream.incoming());
+            String result=stream.response.toString("UTF-8").trim();
+            if(!"Success".equals(result))throw new IOException("Package manager: "+result);
+        }
+        if(!SafetyPolicy.exactPackage(shell("pm list packages -u"),approved.packageName))throw new IOException("Installation not confirmed");
+        return "Success";
     }
     @Override public void close()throws IOException{socket.close();}
 }
