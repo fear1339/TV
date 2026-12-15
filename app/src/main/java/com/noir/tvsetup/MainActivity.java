@@ -26,7 +26,9 @@ public final class MainActivity extends Activity {
     private EditText ip, port;
     private Button connect, download, local, install, settings, disconnect, auto, restore;
     private CheckBox homeOption, speedOption;
-    private String oldHome;
+    private String oldHome, backupKey;
+    private static final String HOME_PATTERN="[a-zA-Z0-9_.$]+/[a-zA-Z0-9_.$]+";
+    private static final String SCALE_PATTERN="null|[0-9]+(\\.[0-9]+)?";
     private final String[] scaleKeys={"window_animation_scale","transition_animation_scale","animator_duration_scale"};
     private String[] oldScales;
     private ProgressBar progress;
@@ -89,7 +91,7 @@ public final class MainActivity extends Activity {
         if(busy)return;busy=true;refresh();step(title);percent(0);
         worker.execute(()->{
             try{job.run();step("Готово");percent(100);}
-            catch(Exception e){note("Ошибка: "+e.getMessage());step("Требуется действие");}
+            catch(Exception e){note("Ошибка: "+e.getMessage());step("Требуется действие");if(e instanceof SocketException||e instanceof SocketTimeoutException||e instanceof EOFException){closeAdb();note("Соединение прервано. Подключитесь повторно.");}}
             finally{runOnUiThread(()->{busy=false;refresh();});}
         });
     }
@@ -107,10 +109,37 @@ public final class MainActivity extends Activity {
             try{
                 candidate.connect(target,n,getFilesDir());
                 String model=candidate.shell("getprop ro.product.model");String os=candidate.shell("getprop ro.build.version.release");
-                adb=candidate;connected=true;oldHome=null;oldScales=null;getPreferences(0).edit().putString("ip",target).apply();
+                String serial=candidate.shell("getprop ro.serialno");
+                if(serial.isEmpty()||serial.equalsIgnoreCase("unknown"))serial=candidate.shell("settings get secure android_id");
+                backupKey=null;
+                if(serial.matches("[A-Za-z0-9._:-]{4,128}")&&!serial.equals("null")&&!serial.equalsIgnoreCase("unknown")){
+                    byte[] digest=MessageDigest.getInstance("SHA-256").digest(Adb.utf(model+"|"+serial));
+                    backupKey=android.util.Base64.encodeToString(digest,android.util.Base64.NO_WRAP|android.util.Base64.URL_SAFE);
+                }
+                loadBackup();
+                adb=candidate;connected=true;getPreferences(0).edit().putString("ip",target).apply();
+                if(backupKey==null)note("Уникальный идентификатор ТВ недоступен. Изменение HOME и анимаций будет пропущено для сохранения возможности отката.");
+                else if(oldHome!=null||oldScales!=null)note("Найдена резервная копия исходных настроек этого ТВ.");
                 note("Телевизор: "+model+" · Android "+os);
             }catch(Exception e){candidate.close();throw new IOException("Нет соединения: "+e.getMessage()+". Проверьте IP, ADB, разрешение на экране ТВ и отсутствие изоляции Wi-Fi. Если TCP ADB выключен, может потребоваться однократное включение через ПК.",e);}
         });
+    }
+    private void loadBackup(){
+        oldHome=null;oldScales=null;
+        if(backupKey==null)return;
+        android.content.SharedPreferences prefs=getSharedPreferences("tv_backups",MODE_PRIVATE);
+        String h=prefs.getString(backupKey+".home","");
+        if(h.matches(HOME_PATTERN))oldHome=h;
+        String scales=prefs.getString(backupKey+".scales","");
+        String[] parts=scales.split(",",-1);
+        if(parts.length==3&&parts[0].matches(SCALE_PATTERN)&&parts[1].matches(SCALE_PATTERN)&&parts[2].matches(SCALE_PATTERN))oldScales=parts;
+    }
+    private void saveBackup()throws IOException{
+        if(backupKey==null)throw new IOException("Идентификатор телевизора недоступен: резервная копия невозможна");
+        android.content.SharedPreferences.Editor e=getSharedPreferences("tv_backups",MODE_PRIVATE).edit();
+        if(oldHome==null)e.remove(backupKey+".home");else e.putString(backupKey+".home",oldHome);
+        if(oldScales==null)e.remove(backupKey+".scales");else e.putString(backupKey+".scales",String.join(",",oldScales));
+        if(!e.commit())throw new IOException("Не удалось сохранить резервную копию");
     }
     private void closeAdb(){if(adb!=null)try{adb.close();}catch(IOException ignored){}adb=null;connected=false;}
     private static HttpURLConnection request(String url)throws Exception{
@@ -201,13 +230,17 @@ public final class MainActivity extends Activity {
             if(!adb.shell("pm path "+pkg).startsWith("package:"))throw new IOException("Пакет не найден после установки");
             note("Установка подтверждена.");
         }finally{if(adb!=null)try{adb.shell("rm -f "+path);}catch(Exception ignored){}}
+        if((home||speed)&&backupKey==null){
+            note("APK установлен. Системные параметры оставлены без изменений: отсутствует идентификатор для надёжного отката.");
+            return;
+        }
         if(home){
             step("Настройка главного экрана");
             String previous=resolveHome(null),target=resolveHome(pkg);
             if(previous==null||target==null||!target.startsWith(pkg+"/")){
                 note("Автоматический выбор HOME недоступен. Используйте кнопку настроек главного экрана.");
             }else if(!target.equals(previous)){
-                if(oldHome==null)oldHome=previous;
+                if(oldHome==null){oldHome=previous;saveBackup();}
                 if(setHome(target)){note("NOIR TV выбран главным экраном.");}
                 else note("Прошивка не подтвердила выбор HOME. Используйте настройки ТВ.");
             }else note("NOIR TV уже выбран главным экраном.");
@@ -217,15 +250,15 @@ public final class MainActivity extends Activity {
             if(oldScales==null){
                 String[] snapshot=new String[3];
                 for(int i=0;i<3;i++){snapshot[i]=adb.shell("settings get global "+scaleKeys[i]);if(!snapshot[i].matches("null|[0-9]+(\\.[0-9]+)?"))throw new IOException("Не удалось сохранить прежние настройки анимаций");}
-                oldScales=snapshot;
+                oldScales=snapshot;saveBackup();
             }
             for(String key:scaleKeys){adb.shell("settings put global "+key+" 0.5");if(!adb.shell("settings get global "+key).matches("0\\.5(0*)"))throw new IOException("Прошивка не подтвердила изменение "+key);}
             note("Анимации установлены на 0,5×.");
         }
     }
     private void restoreSettings()throws Exception{
-        if(oldHome!=null){if(!setHome(oldHome))throw new IOException("Не удалось подтвердить восстановление HOME. Выберите прежний лаунчер в настройках ТВ.");oldHome=null;}
-        if(oldScales!=null){for(int i=0;i<3;i++){String value=oldScales[i];adb.shell("null".equals(value)?"settings delete global "+scaleKeys[i]:"settings put global "+scaleKeys[i]+" "+value);if(!value.equals(adb.shell("settings get global "+scaleKeys[i])))throw new IOException("Не удалось подтвердить восстановление "+scaleKeys[i]);}oldScales=null;}
+        if(oldHome!=null){if(!setHome(oldHome))throw new IOException("Не удалось подтвердить восстановление HOME. Выберите прежний лаунчер в настройках ТВ.");oldHome=null;saveBackup();}
+        if(oldScales!=null){for(int i=0;i<3;i++){String value=oldScales[i];adb.shell("null".equals(value)?"settings delete global "+scaleKeys[i]:"settings put global "+scaleKeys[i]+" "+value);if(!value.equals(adb.shell("settings get global "+scaleKeys[i])))throw new IOException("Не удалось подтвердить восстановление "+scaleKeys[i]);}oldScales=null;saveBackup();}
         note("Предыдущие настройки восстановлены. Установленный APK сохранён.");
     }
     @Override protected void onDestroy(){worker.execute(()->closeAdb());worker.shutdown();super.onDestroy();}
