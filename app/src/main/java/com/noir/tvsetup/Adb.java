@@ -76,7 +76,7 @@ final class Adb implements Closeable {
         int attempt=0;
         for(int i=0;i<5;i++){
             Packet p=read();
-            if(p.c==CNXN){max=Math.min(4096,p.b);if(max<1024)throw new IOException("Invalid max packet");socket.setSoTimeout(45000);return;}
+            if(p.c==CNXN){if(attempt==0)throw new IOException("ADB without RSA authentication is not supported");max=Math.min(4096,p.b);if(max<1024)throw new IOException("Invalid max packet");socket.setSoTimeout(45000);return;}
             if(p.c==STLS)throw new IOException("TV requires TLS pairing; classic ADB is not available");
             if(p.c!=AUTH||p.a!=1)throw new IOException("ADB handshake rejected");
             if(attempt==0)send(AUTH,2,0,sign(k,p.data));
@@ -89,6 +89,8 @@ final class Adb implements Closeable {
     private final class Stream implements Closeable {
         final int local,remote; boolean closed,closing;
         Stream(String service)throws IOException{
+            if(!service.startsWith("shell:"))throw new SecurityException("Only read-only shell is supported");
+            SafetyPolicy.requireReadOnly(service.substring(6));
             local=next++;send(OPEN,local,0,utf(service+"\0"));Packet p=read();
             if(p.c!=OKAY||p.b!=local)throw new IOException("ADB service rejected: "+service);
             remote=p.a;
@@ -100,34 +102,15 @@ final class Adb implements Closeable {
             if(p.c==CLSE){closed=true;if(!closing)send(CLSE,local,remote,new byte[0]);}
             return p;
         }
-        final ByteArrayOutputStream pending=new ByteArrayOutputStream();
-        void write(byte[] bytes)throws IOException{
-            for(int i=0;i<bytes.length;i+=max){
-                send(WRTE,local,remote,Arrays.copyOfRange(bytes,i,Math.min(i+max,bytes.length)));
-                while(true){Packet p=incoming();if(p.c==OKAY)break;if(p.c==WRTE)pending.write(p.data);else throw new IOException("ADB stream closed");}
-            }
-        }
         @Override public void close()throws IOException{
             if(!closed){closing=true;send(CLSE,local,remote,new byte[0]);while(!closed){Packet p=incoming();if(p.c!=WRTE&&p.c!=CLSE&&p.c!=OKAY)throw new IOException("Unexpected ADB close");}}
         }
     }
     String shell(String command)throws IOException{
+        SafetyPolicy.requireReadOnly(command);
         try(Stream s=new Stream("shell:"+command);ByteArrayOutputStream b=new ByteArrayOutputStream()){
             while(!s.closed){Packet p=s.incoming();if(p.c==WRTE)b.write(p.data);if(b.size()>1024*1024)throw new IOException("Output too large");}
             return b.toString("UTF-8").trim();
-        }
-    }
-    static byte[] sync(String tag,int n,byte[] d){return le(8+d.length).put(utf(tag)).putInt(n).put(d).array();}
-    void push(File f,String path,java.util.function.LongConsumer progress)throws IOException{
-        try(Stream s=new Stream("sync:");InputStream file=new FileInputStream(f)){
-            byte[] name=utf(path+",33206");s.write(sync("SEND",name.length,name));
-            byte[] block=new byte[32768];int n;long sent=0;
-            while((n=file.read(block))!=-1){s.write(sync("DATA",n,Arrays.copyOf(block,n)));sent+=n;progress.accept(sent);}
-            s.write(sync("DONE",(int)(System.currentTimeMillis()/1000),new byte[0]));
-            while(s.pending.size()<8){Packet p=s.incoming();if(p.c==WRTE)s.pending.write(p.data);else if(p.c==CLSE)throw new IOException("Sync closed");}
-            byte[] result=s.pending.toByteArray();
-            if(!new String(result,0,4,java.nio.charset.StandardCharsets.US_ASCII).equals("OKAY"))throw new IOException("TV rejected APK transfer");
-            // Close the sync stream after the terminal OKAY response.
         }
     }
     @Override public void close()throws IOException{socket.close();}
