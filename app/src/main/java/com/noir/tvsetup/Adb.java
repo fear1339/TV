@@ -87,7 +87,7 @@ final class Adb implements Closeable {
         throw new IOException("ADB authorization failed");
     }
     private final class Stream implements Closeable {
-        final int local,remote; boolean closed;
+        final int local,remote; boolean closed,closing;
         Stream(String service)throws IOException{
             local=next++;send(OPEN,local,0,utf(service+"\0"));Packet p=read();
             if(p.c!=OKAY||p.b!=local)throw new IOException("ADB service rejected: "+service);
@@ -97,7 +97,7 @@ final class Adb implements Closeable {
             Packet p=read();
             if(p.b!=local||p.a!=remote)throw new IOException("Unexpected ADB stream");
             if(p.c==WRTE)send(OKAY,local,remote,new byte[0]);
-            if(p.c==CLSE){closed=true;send(CLSE,local,remote,new byte[0]);}
+            if(p.c==CLSE){closed=true;if(!closing)send(CLSE,local,remote,new byte[0]);}
             return p;
         }
         final ByteArrayOutputStream pending=new ByteArrayOutputStream();
@@ -108,7 +108,7 @@ final class Adb implements Closeable {
             }
         }
         @Override public void close()throws IOException{
-            if(!closed){send(CLSE,local,remote,new byte[0]);while(!closed){Packet p=incoming();if(p.c!=WRTE&&p.c!=CLSE&&p.c!=OKAY)throw new IOException("Unexpected ADB close");}}
+            if(!closed){closing=true;send(CLSE,local,remote,new byte[0]);while(!closed){Packet p=incoming();if(p.c!=WRTE&&p.c!=CLSE&&p.c!=OKAY)throw new IOException("Unexpected ADB close");}}
         }
     }
     String shell(String command)throws IOException{
@@ -127,7 +127,7 @@ final class Adb implements Closeable {
             while(s.pending.size()<8){Packet p=s.incoming();if(p.c==WRTE)s.pending.write(p.data);else if(p.c==CLSE)throw new IOException("Sync closed");}
             byte[] result=s.pending.toByteArray();
             if(!new String(result,0,4,java.nio.charset.StandardCharsets.US_ASCII).equals("OKAY"))throw new IOException("TV rejected APK transfer");
-            s.write(sync("QUIT",0,new byte[0]));
+            // Close the sync stream after the terminal OKAY response.
         }
     }
     @Override public void close()throws IOException{socket.close();}
